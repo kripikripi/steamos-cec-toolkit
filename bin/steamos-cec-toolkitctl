@@ -245,6 +245,13 @@ def write_user_config(updates: dict[str, str]) -> None:
     USER_CONFIG_FILE.write_text("".join(lines), encoding="utf-8")
 
 
+def cecd_available() -> bool:
+    return (
+        systemctl_user("cat", "cecd.service")["ok"]
+        or run(["busctl", "--user", "status", "com.steampowered.CecDaemon1"], timeout=5)["ok"]
+    )
+
+
 def service_state(unit: str) -> dict[str, Any]:
     active = systemctl_user("is-active", unit)
     enabled = systemctl_user("is-enabled", unit)
@@ -991,7 +998,20 @@ def current_playback_logical_address(config: dict[str, str]) -> str:
     return fallback
 
 
-def raw_wake(config: dict[str, str]) -> list[dict[str, Any]]:
+def transmit(command: list[str]) -> dict[str, Any]:
+    # cec-ctl exits 0 even if nothing was sent or the message was not
+    # acknowledged. A completed transmit prints a sequence number.
+    result = run(command, timeout=8)
+    output = result["stdout"]
+    if result["ok"] and (
+        "Sequence:" not in output
+        or any(marker in output for marker in ("Not Acknowledged", "Max Retries", "Aborted", "Error"))
+    ):
+        result = {**result, "ok": False, "returncode": 1}
+    return result
+
+
+def raw_wake(config: dict[str, str], has_cecd: bool = True) -> list[dict[str, Any]]:
     cec_device = config.get("CEC_DEVICE", "/dev/cec0")
     playback = current_playback_logical_address(config)
     tv = config.get("TV_LOGICAL_ADDRESS", "0")
@@ -1014,6 +1034,10 @@ def raw_wake(config: dict[str, str]) -> list[dict[str, Any]]:
             "--custom-command",
             f"cmd=0x82,payload={active_source_payload}",
         ])
+    if not has_cecd:
+        # --raw-msg needs root. Without cecd to do the real work, send regular
+        # messages from the adapter's own logical address instead.
+        return [transmit([arg for arg in command if arg != "--raw-msg"]) for command in commands]
     results: list[dict[str, Any]] = []
     for command in commands:
         results.append(run(command, timeout=8))
@@ -1049,19 +1073,25 @@ def test_volume(action: str) -> dict[str, Any]:
 
 def wake_tv() -> dict[str, Any]:
     config = read_config()
-    raw_results = raw_wake(config)
-    result = run(
-        [
-            "busctl",
-            "--user",
-            "call",
-            "com.steampowered.CecDaemon1",
-            "/com/steampowered/CecDaemon1/Daemon",
-            "com.steampowered.CecDaemon1.Daemon1",
-            "Wake",
-        ]
-    )
-    ok = result["ok"] or any(raw_result["ok"] for raw_result in raw_results)
+    has_cecd = cecd_available()
+    raw_results = raw_wake(config, has_cecd)
+    if has_cecd:
+        result = run(
+            [
+                "busctl",
+                "--user",
+                "call",
+                "com.steampowered.CecDaemon1",
+                "/com/steampowered/CecDaemon1/Daemon",
+                "com.steampowered.CecDaemon1.Daemon1",
+                "Wake",
+            ]
+        )
+    else:
+        # Skip the ACTIVE_SOURCE broadcast: it is never acknowledged, so it
+        # doesn't prove the TV was reached.
+        result = {"ok": False, "returncode": 1, "stdout": ""}
+    ok = result["ok"] or any(raw_result["ok"] for raw_result in (raw_results if has_cecd else raw_results[:2]))
     if ok:
         marker = Path(
             config.get(
@@ -1086,23 +1116,22 @@ def wake_tv() -> dict[str, Any]:
     return payload
 
 
-def raw_standby(config: dict[str, str]) -> list[dict[str, Any]]:
-    cec_device = config.get("CEC_DEVICE", "/dev/cec0")
-    playback = current_playback_logical_address(config)
-    tv = config.get("TV_LOGICAL_ADDRESS", "0")
-    commands = [
-        ["cec-ctl", "-d", cec_device, "-s", "--to", tv, "--standby"],
-        ["cec-ctl", "-d", cec_device, "-s", "--raw-msg", "-f", playback, "-t", tv, "--custom-command", "cmd=0x36"],
-    ]
-    results: list[dict[str, Any]] = []
-    for command in commands:
-        results.append(run(command, timeout=8))
-    return results
-
-
 def standby_tv() -> dict[str, Any]:
-    config = read_config()
-    raw_results = raw_standby(config)
+    if not cecd_available():
+        config = read_config()
+        result = transmit([
+            "cec-ctl",
+            "-d",
+            config.get("CEC_DEVICE", "/dev/cec0"),
+            "-s",
+            "--to",
+            config.get("TV_LOGICAL_ADDRESS", "0"),
+            "--standby",
+        ])
+        payload = status()
+        payload["action"] = result
+        return payload
+
     result = run(
         [
             "busctl",
@@ -1117,14 +1146,7 @@ def standby_tv() -> dict[str, Any]:
         ]
     )
     payload = status()
-    payload["action"] = {
-        "ok": result["ok"] or any(raw_result["ok"] for raw_result in raw_results),
-        "returncode": result["returncode"],
-        "stdout": "\n".join(
-            [raw_result["stdout"] for raw_result in raw_results if raw_result["stdout"]]
-            + ([result["stdout"]] if result["stdout"] else [])
-        ),
-    }
+    payload["action"] = result
     return payload
 
 
