@@ -216,10 +216,7 @@ install -m 0755 "$PROJECT_DIR/bin/steamos-cec-input-away-suspend" \
   "$HOME/.local/bin/steamos-cec-input-away-suspend"
 install -m 0755 "$PROJECT_DIR/bin/steamos-cec-gamescope-recovery" \
   "$HOME/.local/bin/steamos-cec-gamescope-recovery"
-install -m 0755 "$PROJECT_DIR/bin/steamos-cec-pactl-wrapper" \
-  "$HOME/.local/bin/steamos-cec-pactl-wrapper"
-install -m 0755 "$PROJECT_DIR/bin/steamos-cec-wpctl-wrapper" \
-  "$HOME/.local/bin/steamos-cec-wpctl-wrapper"
+rm -f "$HOME/.local/bin/steamos-cec-pactl-wrapper" "$HOME/.local/bin/steamos-cec-wpctl-wrapper"
 
 if [[ "$enable_external_volume" -eq 1 ]]; then
   "$HOME/.local/bin/steamos-cec-toolkitctl" discover-audio >/dev/null 2>&1 || true
@@ -245,6 +242,10 @@ sudo install -m 0755 "$PROJECT_DIR/bin/steamos-cec-debug-monitor" \
   /var/lib/steamos-cec-toolkit/steamos-cec-debug-monitor
 sudo install -m 0755 "$PROJECT_DIR/bin/steamos-cec-power-standby-control" \
   /var/lib/steamos-cec-toolkit/steamos-cec-power-standby-control
+sudo install -m 0755 "$PROJECT_DIR/bin/steamos-cec-pactl-wrapper" \
+  /var/lib/steamos-cec-toolkit/steamos-cec-pactl-wrapper
+sudo install -m 0755 "$PROJECT_DIR/bin/steamos-cec-wpctl-wrapper" \
+  /var/lib/steamos-cec-toolkit/steamos-cec-wpctl-wrapper
 sudo install -m 0755 "$PROJECT_DIR/bin/steamos-cec-permissions-apply" \
   /var/lib/steamos-cec-toolkit/steamos-cec-permissions-apply
 sudo install -m 0755 "$PROJECT_DIR/bin/steamos-cec-before-sleep" \
