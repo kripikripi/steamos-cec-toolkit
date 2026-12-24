@@ -19,6 +19,22 @@ except ImportError:
 
 import glob
 import re
+import sys
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+for _candidate in (
+    _SCRIPT_DIR.parent / "lib",
+    _SCRIPT_DIR.parent / "share" / "steamos-cec-toolkit",
+    Path.home() / ".local" / "share" / "steamos-cec-toolkit",
+):
+    if _candidate.is_dir() and str(_candidate) not in sys.path:
+        sys.path.append(str(_candidate))
+
+from steamos_cec_monitor import (
+    active_source_from_frame,
+    raw_monitor_frames,
+    select_cec_backend,
+)
 
 
 BUS_NAME = "com.steampowered.CecDaemon1"
@@ -100,25 +116,7 @@ GAMESCOPE_SESSION_SERVICE_UNIT = CONFIG.get(
 GAMESCOPE_SESSION_TARGET_UNIT = CONFIG.get(
     "GAMESCOPE_SESSION_TARGET_UNIT", "gamescope-session.target"
 )
-_raw_opcodes = CONFIG.get("CEC_ACTIVE_SOURCE_OPCODES", "0x82:0x86")
-if _raw_opcodes.strip() == "0x2f:0x33":
-    _raw_opcodes = "0x82:0x86"
-CEC_ACTIVE_SOURCE_OPCODES = {
-    int(token, 16)
-    for token in _raw_opcodes.replace(",", ":").split(":")
-    if token
-} | {0x80, 0x82, 0x86}
 CEC_PHYSICAL_ADDRESS = CONFIG.get("CEC_PHYSICAL_ADDRESS", "")
-CEC_MONITOR_COMMAND = (
-    "sudo",
-    "-n",
-    "/var/lib/steamos-cec-toolkit/steamos-cec-debug-monitor",
-    "0",
-)
-
-MONITOR_HEADER_RE = re.compile(
-    r"(?:Received from|Transmitted by)\b.*\((\d+) to (\d+)\):"
-)
 RECOVER_ON_TV_POWER_ON = CONFIG.get("GAMESCOPE_RECOVER_ON_TV_POWER_ON", "1") not in {
     "0",
     "false",
@@ -320,58 +318,11 @@ async def tv_power_status() -> str:
     return parse_power_status(output)
 
 
-async def own_logical_address() -> int | None:
-    if not Path(CEC_DEVICE).exists():
-        return None
-    returncode, output = await command("cec-ctl", "-d", CEC_DEVICE, "-s", "--logical-address")
-    if returncode != 0:
-        return None
-    match = re.search(r"[0-9]+", output)
-    return int(match.group(0)) if match else None
-
-
-def parse_physical_address(text: str) -> list[int] | None:
-    parts = [part for part in text.split(".") if part != ""]
-    if not parts:
-        return None
-    try:
-        nibbles = [int(part, 16) for part in parts]
-    except ValueError:
-        return None
-    while len(nibbles) < 4:
-        nibbles.append(0)
-    if nibbles[:4] == [15, 15, 15, 15]:
-        return None
-    return [
-        (nibbles[0] << 4) | (nibbles[1] & 0x0F),
-        (nibbles[2] << 4) | (nibbles[3] & 0x0F),
-    ]
-
-
-async def current_physical_address() -> list[int] | None:
-    if Path(CEC_DEVICE).exists():
-        returncode, output = await command_with_timeout(5.0, "cec-ctl", "-d", CEC_DEVICE)
-        if returncode == 0:
-            for line in output.splitlines():
-                if "Physical Address" in line:
-                    candidate = line.split(":", 1)[-1].strip()
-                    parsed = parse_physical_address(candidate)
-                    if parsed is not None:
-                        return parsed
-                    break
-    return parse_physical_address(CEC_PHYSICAL_ADDRESS)
-
-
 async def monitor_cec(state: dict[str, object]) -> None:
-    if MessageBus is not None:
-        try:
-            await monitor_cec_cecd(state)
-            return
-        except Exception as error:
-            LOG.warning(
-                "SteamOS cecd D-Bus unavailable (%s); "
-                "monitoring Active state via cec-ctl raw monitor" % error
-            )
+    backend = await select_cec_backend(MessageBus is not None)
+    if backend == "cecd":
+        await monitor_cec_cecd(state)
+        return
     await monitor_cec_raw(state)
 
 
@@ -404,80 +355,17 @@ async def monitor_cec_cecd(state: dict[str, object]) -> None:
 
 
 async def monitor_cec_raw(state: dict[str, object]) -> None:
-    """Track CEC Active state without SteamOS cecd using cec-ctl's monitor."""
-    warned_no_la = False
-    initialized_active = False
-    monitor_cmd = list(CEC_MONITOR_COMMAND)
-    while True:
-        own_la = await own_logical_address()
-        if own_la is None:
-            if not warned_no_la:
-                LOG.warning("No logical address on %s; waiting for CEC adapter", CEC_DEVICE)
-                warned_no_la = True
-            await asyncio.sleep(10)
+    state["active"] = True
+    async for frame, own_la, own_physical in raw_monitor_frames(
+        CEC_DEVICE, LOG, CEC_PHYSICAL_ADDRESS
+    ):
+        active = active_source_from_frame(frame, own_physical, own_la)
+        if active is None or active == state["active"]:
             continue
-        warned_no_la = False
-        if not initialized_active:
-            state["active"] = True
-            initialized_active = True
-        own_physical = await current_physical_address()
-        LOG.info(
-            "Monitoring CEC Active state via raw monitor; own logical address=%s, initial state=%s",
-            own_la,
-            state["active"],
-        )
-        started = time.time()
-        process = await asyncio.create_subprocess_exec(
-            *monitor_cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        source = destination = None
-        while True:
-            line_bytes = await process.stdout.readline()
-            if not line_bytes:
-                break
-            line = line_bytes.decode(errors="replace").rstrip("\n")
-            match = MONITOR_HEADER_RE.search(line)
-            if match:
-                source, destination = int(match.group(1)), int(match.group(2))
-                continue
-            if source is None or not line.lstrip().startswith("Raw:"):
-                continue
-            tokens = [
-                token.split("(", 1)[0]
-                for token in line.lstrip()[len("Raw:"):].split()
-            ]
-            try:
-                payload = [int(token, 16) for token in tokens if token]
-            except ValueError:
-                continue
-            if len(payload) >= 2 and payload[1] in CEC_ACTIVE_SOURCE_OPCODES:
-                opcode = payload[1]
-                if destination == 15:
-                    target_phys = (
-                        payload[4:6]
-                        if opcode == 0x80 and len(payload) >= 6
-                        else payload[2:4]
-                    )
-                    if not (own_physical and len(target_phys) == 2):
-                        continue
-                    active = target_phys == own_physical
-                else:
-                    active = destination == own_la
-                previous = bool(state["active"])
-                state["active"] = active
-                if previous != active:
-                    LOG.info("CEC Active changed: %s -> %s", previous, active)
-                if active and not previous:
-                    schedule_recovery(state, "CEC source became active")
-        rc = await process.wait()
-        if rc == 2 and monitor_cmd[-1] == "0":
-            monitor_cmd[-1] = "5"
-            continue
-        if time.time() - started < 2:
-            LOG.warning("cec-ctl monitor exited immediately; retrying")
-            await asyncio.sleep(10)
+        LOG.info("CEC Active changed: %s -> %s", state["active"], active)
+        state["active"] = active
+        if active:
+            schedule_recovery(state, "CEC source became active")
 
 
 async def monitor_connector(state: dict[str, object]) -> None:

@@ -39,6 +39,7 @@ rm -f "$HOME/.local/bin/steamos-cec-input-away-suspend"
 rm -f "$HOME/.local/bin/steamos-cec-gamescope-recovery"
 rm -f "$HOME/.local/bin/steamos-cec-boot-wake"
 rm -f "$HOME/.local/bin/steamos-cec-pactl-wrapper"
+rm -f "$HOME/.local/share/steamos-cec-toolkit/steamos_cec_monitor.py"
 rm -f "$HOME/.local/bin/steamos-cec-wpctl-wrapper"
 if grep -q 'steamos-cec' /usr/local/bin/pactl 2>/dev/null; then
   sudo rm -f /usr/local/bin/pactl

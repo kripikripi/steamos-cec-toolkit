@@ -182,11 +182,6 @@ if grep -Eq '^The Deck default below is the SteamOS Deck card id|^RVAPX 470 / RX
     "$CONFIG_FILE"
 fi
 
-if grep -qx 'CEC_ACTIVE_SOURCE_OPCODES=0x2f:0x33' "$CONFIG_FILE" 2>/dev/null; then
-  echo "Repairing legacy CEC_ACTIVE_SOURCE_OPCODES in $CONFIG_FILE"
-  sudo sed -i 's/^CEC_ACTIVE_SOURCE_OPCODES=0x2f:0x33$/CEC_ACTIVE_SOURCE_OPCODES=0x82:0x86/' "$CONFIG_FILE"
-fi
-
 if grep -qx 'USB_WAKE_BLUETOOTH_CLASS=1' "$CONFIG_FILE" 2>/dev/null; then
   echo "Repairing legacy USB_WAKE_BLUETOOTH_CLASS in $CONFIG_FILE"
   sudo sed -i 's/^USB_WAKE_BLUETOOTH_CLASS=1$/USB_WAKE_BLUETOOTH_CLASS=0/' "$CONFIG_FILE"
@@ -204,6 +199,8 @@ require_valid_config "$CONFIG_FILE"
 install -d "$HOME/.local/bin"
 install -d "$HOME/.local/share/steamos-cec-toolkit"
 install -m 0644 "$PROJECT_DIR/VERSION" "$HOME/.local/share/steamos-cec-toolkit/VERSION"
+install -m 0644 "$PROJECT_DIR/lib/steamos_cec_monitor.py" \
+  "$HOME/.local/share/steamos-cec-toolkit/steamos_cec_monitor.py"
 install -m 0755 "$PROJECT_DIR/bin/steamos-cec-volume" "$HOME/.local/bin/steamos-cec-volume"
 install -m 0755 "$PROJECT_DIR/bin/steamos-cec-toolkitctl" "$HOME/.local/bin/steamos-cec-toolkitctl"
 install -m 0755 "$PROJECT_DIR/bin/steamos-cec-external-volume" "$HOME/.local/bin/steamos-cec-external-volume"

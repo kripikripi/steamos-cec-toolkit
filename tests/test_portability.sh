@@ -35,15 +35,15 @@ for required in "$ROOT/systemd/system/steamos-cec-adapter-config.service" "$ROOT
   fi
 done
 
+grep -q 'steamos-cec-debug-monitor' "$ROOT/lib/steamos_cec_monitor.py"
+if grep -lE '^[[:space:]]*source "\$(USER_CONFIG|user_config)' "$ROOT"/bin/*; then
+  echo "root helpers must not source the user config" >&2
+  exit 1
+fi
 grep -q 'cachyos' "$ROOT/lib/platform.sh"
 grep -q 'steamos-cec-adapter-config.service' "$ROOT/install.sh"
 grep -q 'kripikripi/steamos-cec-toolkit.git' "$ROOT/scripts/easy-install.sh"
 grep -q 'REPO_REF' "$ROOT/scripts/easy-install.sh"
-grep -q 'steamos-cec-debug-monitor' "$ROOT/bin/steamos-cec-gamescope-recovery"
-grep -q 'steamos-cec-debug-monitor' "$ROOT/bin/steamos-cec-input-away-suspend"
-grep -q 'steamos-cec-debug-monitor' "$ROOT/bin/steamos-cec-tv-standby-suspend"
-grep -q 'CEC_ACTIVE_SOURCE_OPCODES' "$ROOT/bin/steamos-cec-input-away-suspend"
-grep -q 'CEC_ACTIVE_SOURCE_OPCODES' "$ROOT/config/steamos-cec-toolkit.conf.example"
 # install.sh and the shell helpers source this file, so an uncommented prose line
 # ships straight into /etc and aborts the install; reject that at release time.
 bash -n "$ROOT/config/steamos-cec-toolkit.conf.example"

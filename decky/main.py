@@ -1,104 +1,87 @@
 import asyncio
 import json
 import os
+import pwd
 import subprocess
 from pathlib import Path
 
 import decky
 
 
+def _read_configured_user() -> str:
+    config_path = Path(os.environ.get("STEAMOS_CEC_CONFIG", "/etc/steamos-cec-toolkit.conf"))
+    try:
+        for raw_line in config_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            if key.strip() == "STEAMOS_CEC_USER":
+                return value.strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return ""
+
+
+def _uid_for_home(home: Path) -> int:
+    home_str = str(home)
+    try:
+        for entry in pwd.getpwall():
+            if entry.pw_dir == home_str:
+                return entry.pw_uid
+    except OSError:
+        pass
+    try:
+        stat_uid = home.stat().st_uid
+        if stat_uid != 0:
+            return stat_uid
+    except OSError:
+        pass
+    return 1000
+
+
+def _resolve_user_target() -> tuple[Path, int]:
+    configured_user = _read_configured_user()
+    if configured_user:
+        try:
+            entry = pwd.getpwnam(configured_user)
+            return Path(entry.pw_dir), entry.pw_uid
+        except KeyError:
+            pass
+
+    for username in (getattr(decky, "DECKY_USER", None), os.environ.get("DECKY_USER")):
+        if username:
+            try:
+                entry = pwd.getpwnam(str(username))
+                return Path(entry.pw_dir), entry.pw_uid
+            except KeyError:
+                pass
+
+    for home_value in (getattr(decky, "DECKY_USER_HOME", None), os.environ.get("DECKY_USER_HOME")):
+        if home_value:
+            home = Path(str(home_value))
+            return home, _uid_for_home(home)
+
+    home = Path(os.environ.get("SUDO_USER_HOME", "/home/deck"))
+    if not home.exists():
+        home = Path.home()
+    uid = _uid_for_home(home)
+    if uid == 1000:
+        try:
+            uid = pwd.getpwnam("deck").pw_uid
+        except KeyError:
+            pass
+    return home, uid
+
+
 class Plugin:
     def __init__(self):
-        self._home = self.resolve_home()
+        self._home, self._uid = _resolve_user_target()
         self._ctl_path = self._home / ".local" / "bin" / "steamos-cec-toolkitctl"
 
-    @staticmethod
-    def resolve_home() -> Path:
-        # The toolkit helper lives in the home of the user the installer ran as,
-        # which is not necessarily /home/deck on Arch-derived systems (CachyOS
-        # Handheld Edition, plain Arch). Prefer a home that actually contains the
-        # helper, then fall back to the loader user's home.
-        candidates: list[Path] = []
-
-        # 1. System config if set by installer
-        conf_path = Path("/etc/steamos-cec-toolkit.conf")
-        if conf_path.is_file():
-            try:
-                for line in conf_path.read_text(encoding="utf-8").splitlines():
-                    line = line.strip()
-                    if line.startswith("STEAMOS_CEC_USER="):
-                        val = line.split("=", 1)[1].strip().strip('"').strip("'")
-                        if val:
-                            candidates.append(Path(f"/home/{val}"))
-                        break
-            except Exception:
-                pass
-
-        # 2. Decky loader environment variables / attributes
-        decky_home = getattr(decky, "DECKY_USER_HOME", None)
-        if decky_home:
-            candidates.append(Path(decky_home))
-        for key in ("DECKY_USER_HOME", "SUDO_USER_HOME"):
-            val = os.environ.get(key, "")
-            if val:
-                candidates.append(Path(val))
-        for key in ("DECKY_USER", "SUDO_USER"):
-            val = os.environ.get(key, "")
-            if val:
-                candidates.append(Path(f"/home/{val}"))
-
-        # 3. Standard SteamOS / CachyOS / Arch handheld accounts
-        candidates.append(Path("/home/deck"))
-        candidates.append(Path("/home/cachyos"))
-
-        home_dir = Path("/home")
-        if home_dir.is_dir():
-            try:
-                for entry in home_dir.iterdir():
-                    if entry.is_dir():
-                        candidates.append(entry)
-            except Exception:
-                pass
-
-        for key in ("HOME",):
-            val = os.environ.get(key, "")
-            if val:
-                candidates.append(Path(val))
-        candidates.append(Path.home())
-
-        for candidate in candidates:
-            if (candidate / ".local/bin/steamos-cec-toolkitctl").is_file():
-                return candidate
-        for candidate in candidates:
-            if candidate.is_dir():
-                return candidate
-        return Path.home()
-
-    @staticmethod
-    def resolve_uid(home: Path) -> int:
-        try:
-            stat_res = home.stat()
-            if stat_res.st_uid != 0:
-                return stat_res.st_uid
-        except Exception:
-            pass
-        try:
-            import pwd
-            return pwd.getpwnam(home.name).pw_uid
-        except Exception:
-            pass
-        return os.getuid()
-
     async def _run_ctl(self, *args: str) -> dict:
-        target_uid = self.resolve_uid(self._home)
-        runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
-        if not runtime_dir or runtime_dir == "/run/user/0":
-            runtime_dir = f"/run/user/{target_uid}"
-        dbus_addr = os.environ.get("DBUS_SESSION_BUS_ADDRESS")
-        if not dbus_addr or "run/user/0" in dbus_addr:
-            dbus_addr = f"unix:path={runtime_dir}/bus"
-
         command = [str(self._ctl_path), *args]
+        runtime_dir = f"/run/user/{self._uid}"
         env = os.environ.copy()
         env.update(
             {
@@ -106,7 +89,7 @@ class Plugin:
                 "PATH": f"{self._home}/.local/bin:/usr/local/bin:/usr/bin:/bin",
                 "SYSTEMD_PAGER": "",
                 "XDG_RUNTIME_DIR": runtime_dir,
-                "DBUS_SESSION_BUS_ADDRESS": dbus_addr,
+                "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime_dir}/bus",
             }
         )
         env.pop("LD_LIBRARY_PATH", None)
