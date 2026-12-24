@@ -118,20 +118,24 @@ reconcile_config() {
   fi
 }
 
-connector=""
-tries=0
-while [[ -z "$connector" ]]; do
-  connector="$(find_edid_connector || true)"
-  if [[ -z "$connector" ]]; then
-    tries=$((tries + 1))
-    if (( tries == 1 )); then
-      echo "info: no EDID-carrying connector found yet for $CEC_DEVICE; waiting for the display to connect."
+# Only adapters that list "Physical Address" as a capability (a line of its own)
+# need it set from the EDID; the kernel handles it for the others, also while the
+# TV is off.
+adapter_info="$(cec-ctl --device "$CEC_DEVICE" 2>/dev/null || true)"
+if grep -qE '^[[:space:]]+Physical Address[[:space:]]*$' <<<"$adapter_info"; then
+  connector=""
+  tries=0
+  while [[ -z "$connector" ]]; do
+    connector="$(find_edid_connector || true)"
+    if [[ -z "$connector" ]]; then
+      tries=$((tries + 1))
+      if (( tries == 1 )); then
+        echo "info: no EDID-carrying connector found yet for $CEC_DEVICE; waiting for the display to connect."
+      fi
+      sleep 5
     fi
-    sleep 5
-  fi
-done
+  done
 
-if cec-ctl --device "$CEC_DEVICE" 2>/dev/null | grep -A8 'Capabilities' | grep -q 'Physical Address'; then
   # --phys-addr-from-edid-poll keeps the physical address current when the EDID
   # changes; it runs in the background so the allocated logical address can be
   # written back to the shared configuration.
